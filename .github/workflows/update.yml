@@ -1,0 +1,35 @@
+name: Update quotes
+
+on:
+  schedule:
+    # Every 10 minutes, Mon-Fri, 13:00-21:59 UTC (covers 9:30am-4pm New York in summer and winter)
+    - cron: "*/10 13-21 * * 1-5"
+  workflow_dispatch:   # "Run workflow" button for a manual refresh
+  push:
+    paths: ["tickers.txt", "lists/**"]   # refresh right away when you edit a list
+
+permissions:
+  contents: write
+
+concurrency:
+  group: quotes
+  cancel-in-progress: false
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install yfinance
+      - run: python update.py
+      - name: Save data.json
+        run: |
+          git config user.name "quotes-bot"
+          git config user.email "quotes-bot@users.noreply.github.com"
+          git add data.json
+          git diff --cached --quiet || git commit -m "Update quotes"
+          git pull --rebase
+          git push

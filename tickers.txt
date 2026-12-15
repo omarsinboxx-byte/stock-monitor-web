@@ -1,0 +1,12 @@
+# Paste your 60 tickers below - one per line, or separated by spaces/commas.
+# Lines starting with # are ignored. The screen shows them in this order
+# (click a column header on screen to sort by it instead).
+
+AAPL
+MSFT
+NVDA
+AMZN
+GOOGL
+META
+TSLA
+AMD

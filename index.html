@@ -1,0 +1,196 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Stock Monitor</title>
+<style>
+  :root { --fs: 34px; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; min-height: 100%; background: #07090c; color: #e8edf2;
+    font-family: "Segoe UI", system-ui, sans-serif; }
+  #bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; padding: 6px 14px;
+    font-size: 14px; color: #8a96a3; border-bottom: 1px solid #1a2028; user-select: none; }
+  #bar.hidden { display: none; }
+  #bar b { color: #e8edf2; font-weight: 600; }
+  #bar button, #bar select, #bar a.btn { background: #141a21; color: #e8edf2; border: 1px solid #2a323c;
+    border-radius: 6px; padding: 3px 10px; font-size: 14px; cursor: pointer; text-decoration: none;
+    font-family: inherit; }
+  #bar button:hover, #bar a.btn:hover { background: #1d2530; }
+  #bar #tabs button.on { background: #e8edf2; color: #07090c; border-color: #e8edf2; font-weight: 600; }
+  .grp { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
+  .sp { flex: 1; }
+  #status.err { color: #ff6b6b; } #status.stale { color: #e0b341; }
+  #grid { padding: 6px 14px 40px; overflow-x: auto; }
+  table { width: min(100%, calc(var(--fs) * 26)); margin: 0 auto; border-collapse: collapse;
+    font-size: var(--fs); font-variant-numeric: tabular-nums; }
+  th { font-size: calc(var(--fs) * .42); font-weight: 600; color: #6b7785; text-transform: uppercase;
+    letter-spacing: .06em; text-align: right; padding: 4px 10px; border-bottom: 1px solid #222a33;
+    cursor: pointer; white-space: nowrap; }
+  th:first-child, td:first-child { text-align: left; }
+  td { padding: calc(var(--fs) * .1) 10px; text-align: right; white-space: nowrap;
+    border-bottom: 1px solid #12171d; line-height: 1.15; }
+  td.tk { font-weight: 700; letter-spacing: .02em; }
+  td.vol, td.avg { color: #b4bec9; }
+  .up { color: #2fd27a; } .dn { color: #ff5a5a; } .flat { color: #9aa5b1; } .na { color: #4d5763; }
+</style></head>
+<body>
+<div id="bar">
+  <b>Stock Monitor</b>
+  <div class="grp" id="tabs"><button data-tab="stocks">Stocks</button><button data-tab="metals">Gold &amp; Silver</button></div>
+  <span id="status">Loading…</span>
+  <span class="sp"></span>
+  <div class="grp">Text <button id="fsDn">A−</button><button id="fsUp">A+</button></div>
+  <span class="grp" id="listTools">List <select id="listSel"></select>
+    <a class="btn" id="editLink" target="_blank" rel="noopener" title="Opens this list on GitHub to add or remove tickers">Edit list</a>
+    <a class="btn" id="newLink" target="_blank" rel="noopener" title="Creates a new list file on GitHub">New list</a>
+    <button id="exportBtn">Export</button></span>
+  <div class="grp">Change <button id="chgMode">%</button></div>
+  <button id="refresh">Check now</button>
+  <button id="full">Full screen</button>
+  <button id="hide" title="H shows it again">Hide bar</button>
+</div>
+<div id="grid"></div>
+
+<script>
+// Settings: each tab/window keeps its own (sessionStorage); a new one starts from the last-used.
+const S = { fs: 34, tab: "stocks", list: "Main", chgMode: "pct", sortKey: null, sortDir: 1 };
+try { Object.assign(S, JSON.parse(sessionStorage.getItem("monitorSettings") || localStorage.getItem("monitorSettings") || "{}")); } catch (e) {}
+const save = () => { const j = JSON.stringify(S);
+  try { sessionStorage.setItem("monitorSettings", j); } catch (e) {}
+  try { localStorage.setItem("monitorSettings", j); } catch (e) {} };
+
+let data = null;
+const $ = id => document.getElementById(id);
+
+// GitHub repo this page lives in (https://USER.github.io/REPO/) - used for the Edit/New list links
+const owner = location.hostname.endsWith(".github.io") ? location.hostname.split(".")[0] : null;
+const repo = location.pathname.split("/").filter(Boolean)[0] || (owner ? owner + ".github.io" : null);
+const gh = owner ? `https://github.com/${owner}/${repo}` : null;
+const listFile = n => n === "Main" ? "tickers.txt" : `lists/${encodeURIComponent(n)}.txt`;
+
+function applyLayout() {
+  document.documentElement.style.setProperty("--fs", S.fs + "px");
+  $("chgMode").textContent = S.chgMode === "pct" ? "%" : "$";
+  document.querySelectorAll("#tabs button").forEach(b => b.classList.toggle("on", b.dataset.tab === S.tab));
+  $("listTools").style.display = S.tab === "metals" ? "none" : "";
+  document.title = "Stock Monitor – " + (S.tab === "metals" ? "Gold & Silver" : S.list);
+  $("editLink").style.display = $("newLink").style.display = gh ? "" : "none";
+  if (gh) {
+    $("editLink").href = `${gh}/edit/main/${listFile(S.list)}`;
+    $("newLink").href = `${gh}/new/main/lists`;
+  }
+}
+
+function fmtPrice(p) { return p < 1 ? p.toFixed(4) : p.toLocaleString("en-US", {minimumFractionDigits: 2, maximumFractionDigits: 2}); }
+function fmtVol(v) {
+  if (v == null) return "—";
+  if (v >= 1e9) return (v / 1e9).toFixed(2) + "B";
+  if (v >= 1e6) return (v / 1e6).toFixed(1) + "M";
+  if (v >= 1e3) return (v / 1e3).toFixed(0) + "K";
+  return String(v);
+}
+function fmtChg(r) {
+  const v = S.chgMode === "pct" ? r.chgPct : r.chg;
+  const s = (v > 0 ? "+" : v < 0 ? "−" : "") + Math.abs(v).toFixed(2);
+  return S.chgMode === "pct" ? s + "%" : s;
+}
+
+const COLS = [["ticker", "Ticker"], ["price", "Price"], ["chgPct", "Change"], ["volume", "Volume"], ["avgVolume", "Avg Vol (3M)"]];
+const currentRows = () => !data ? [] : S.tab === "metals" ? data.metals : (data.lists[S.list] || []);
+
+function render() {
+  const isMetals = S.tab === "metals";
+  let list = currentRows().slice();
+  if (S.sortKey) {
+    list.sort((a, b) => {
+      const x = a[S.sortKey], y = b[S.sortKey];
+      if (x == null) return 1; if (y == null) return -1;
+      return (typeof x === "string" ? x.localeCompare(y) : x - y) * S.sortDir;
+    });
+  }
+  let html = "<table><thead><tr>" + COLS.map(([k, label]) => {
+    label = isMetals && k === "ticker" ? "Metal ($/oz)" : label;
+    return `<th data-k="${k}">${label}${S.sortKey === k ? (S.sortDir > 0 ? " ▲" : " ▼") : ""}</th>`;
+  }).join("") + "</tr></thead><tbody>";
+  for (const r of list) {
+    if (r.error) { html += `<tr><td class="tk">${r.ticker}</td><td class="na" colspan="4">no data</td></tr>`; continue; }
+    const cls = r.chgPct > 0 ? "up" : r.chgPct < 0 ? "dn" : "flat";
+    html += `<tr><td class="tk">${r.ticker}</td><td>${fmtPrice(r.price)}</td><td class="${cls}">${fmtChg(r)}</td>` +
+            `<td class="vol">${fmtVol(r.volume)}</td><td class="avg">${fmtVol(r.avgVolume)}</td></tr>`;
+  }
+  $("grid").innerHTML = html + "</tbody></table>";
+  document.querySelectorAll("th").forEach(th => th.onclick = () => {
+    const k = th.dataset.k, first = k === "ticker" ? 1 : -1;
+    if (S.sortKey !== k) { S.sortKey = k; S.sortDir = first; }
+    else if (S.sortDir === first) S.sortDir *= -1;
+    else S.sortKey = null;
+    save(); render();
+  });
+}
+
+function showStatus() {
+  if (!data) return;
+  const t = new Date(data.updated);
+  const mins = Math.round((Date.now() - t) / 60000);
+  const when = t.toLocaleTimeString([], {hour: "numeric", minute: "2-digit"}) +
+               (new Date().toDateString() === t.toDateString() ? "" : " " + t.toLocaleDateString([], {month: "short", day: "numeric"}));
+  $("status").textContent = `Prices as of ${when} (${mins < 1 ? "just now" : mins + " min ago"})` + (data.demo ? " · DEMO DATA" : "");
+  $("status").className = mins > 30 ? "stale" : "";
+}
+
+async function load() {
+  try {
+    const res = await fetch("data.json?t=" + Date.now(), {cache: "no-store"});
+    if (!res.ok) throw new Error(res.status);
+    data = await res.json();
+    const names = Object.keys(data.lists);
+    if (!names.includes(S.list)) { S.list = "Main"; save(); }
+    $("listSel").innerHTML = names.map(n => `<option${n === S.list ? " selected" : ""}>${n}</option>`).join("");
+    applyLayout(); render(); showStatus();
+  } catch (e) {
+    $("status").textContent = location.protocol === "file:"
+      ? "This file only works once it's uploaded to GitHub Pages - open your github.io address instead"
+      : "Couldn't load prices - check your connection";
+    $("status").className = "err";
+  }
+}
+
+function exportCsv() {
+  const lines = ["Ticker,Price,Change,Change %,Volume,Avg Volume (3M)"];
+  for (const r of currentRows()) lines.push(r.error ? r.ticker + ",,,,," :
+    [r.ticker, r.price.toFixed(2), r.chg.toFixed(2), r.chgPct.toFixed(2), r.volume ?? "", r.avgVolume ?? ""].join(","));
+  const d = new Date(), pad = n => String(n).padStart(2, "0");
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([lines.join("\r\n")], {type: "text/csv"}));
+  a.download = `watchlist_${S.list.replace(/ /g, "-")}_${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}_${pad(d.getHours())}${pad(d.getMinutes())}.csv`;
+  document.body.appendChild(a); a.click(); a.remove();
+}
+
+const bump = d => { S.fs = Math.min(120, Math.max(12, S.fs + d)); save(); applyLayout(); };
+const setTab = t => { S.tab = t; S.sortKey = null; save(); applyLayout(); render(); };
+$("fsUp").onclick = () => bump(2);
+$("fsDn").onclick = () => bump(-2);
+$("chgMode").onclick = () => { S.chgMode = S.chgMode === "pct" ? "usd" : "pct"; save(); applyLayout(); render(); };
+$("listSel").onchange = e => { S.list = e.target.value; S.sortKey = null; save(); applyLayout(); render(); };
+$("exportBtn").onclick = exportCsv;
+$("refresh").onclick = load;
+$("full").onclick = () => document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen();
+$("hide").onclick = () => $("bar").classList.add("hidden");
+document.querySelectorAll("#tabs button").forEach(b => b.onclick = () => setTab(b.dataset.tab));
+document.addEventListener("keydown", e => {
+  if (e.target.tagName === "SELECT") return;
+  const k = e.key.toLowerCase();
+  if (k === "+" || k === "=") bump(2);
+  else if (k === "-") bump(-2);
+  else if (k === "h") $("bar").classList.toggle("hidden");
+  else if (k === "r") load();
+  else if (k === "f") $("full").click();
+  else if (k === "c") $("chgMode").click();
+  else if (k === "t") setTab(S.tab === "metals" ? "stocks" : "metals");
+});
+
+applyLayout();
+load();
+setInterval(load, 60000);      // look for new prices every minute
+setInterval(showStatus, 15000); // keep the "x min ago" fresh
+</script>
+</body></html>

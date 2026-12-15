@@ -1,0 +1,4 @@
+# Example extra list - shows up in the "List" dropdown as "Tech". Rename, edit or delete it.
+NVDA
+AMD
+AVGO
